@@ -3,6 +3,7 @@
 #include "../main_window/mainwindow.h"
 #include "../../client/TCPClient.h"
 #include <QCoreApplication>
+#include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QLineEdit>
@@ -16,15 +17,26 @@
 namespace {
 void ensureLocalServerRunning()
 {
+    // Kiểm tra xem ChatServer.exe đã chạy chưa; nếu chưa thì mở cửa sổ Console của ChatServer để dễ demo log & lệnh stop/start
+    QProcess checkProc;
+    checkProc.start(QStringLiteral("tasklist"), {QStringLiteral("/FI"), QStringLiteral("IMAGENAME eq ChatServer.exe")});
+    checkProc.waitForFinished(1500);
+    if (QString::fromLocal8Bit(checkProc.readAllStandardOutput()).contains(QStringLiteral("ChatServer.exe"), Qt::CaseInsensitive)) {
+        return;
+    }
+
     const QString appDir = QCoreApplication::applicationDirPath();
     const QStringList candidates = {
         appDir + QStringLiteral("/ChatServer.exe"),
-        appDir + QStringLiteral("/../ChatServer.exe"),
-        appDir + QStringLiteral("/ChatServer")
+        appDir + QStringLiteral("/../ChatServer.exe")
     };
     for (const QString &path : candidates) {
         if (QFileInfo::exists(path)) {
-            QProcess::startDetached(path, {});
+            const QString nativePath = QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
+            QProcess::startDetached(QStringLiteral("cmd.exe"),
+                                    {QStringLiteral("/c"), QStringLiteral("start"),
+                                     QStringLiteral("ChatServer - TCP Server Console"),
+                                     nativePath, QStringLiteral("--auto")});
             break;
         }
     }
@@ -54,6 +66,7 @@ LoginWindow::LoginWindow(QWidget *parent) : QWidget(parent)
     layout->addWidget(registerButton);
 
     m_client = new TCPClient(this);
+    m_client->setAutoReconnect(true, 3000); // Bật tự động kết nối lại sau mỗi 3 giây khi Server tắt/bật lại (Checkpoint 4.6)
     ensureLocalServerRunning();
     connect(m_client, &TCPClient::responseReceived,
             this, &LoginWindow::handleServerResponse);
@@ -80,16 +93,13 @@ void LoginWindow::login()
     m_waitingLogin = true;
 
     if (!m_client->isConnected()) {
-        ensureLocalServerRunning();
-        QTimer::singleShot(250, this, [this, user, pass]() {
-            QObject *ctx = new QObject(this);
-            connect(m_client, &TCPClient::connected, ctx, [this, ctx, user, pass]() {
-                ctx->deleteLater();
-                if (m_waitingLogin)
-                    m_client->login(user, pass);
-            });
-            m_client->connectToServer(QStringLiteral("127.0.0.1"), 5555);
+        QObject *ctx = new QObject(this);
+        connect(m_client, &TCPClient::connected, ctx, [this, ctx, user, pass]() {
+            ctx->deleteLater();
+            if (m_waitingLogin)
+                m_client->login(user, pass);
         });
+        m_client->connectToServer(QStringLiteral("127.0.0.1"), 5555);
         return;
     }
 
@@ -120,9 +130,19 @@ void LoginWindow::handleServerResponse(const QJsonObject &response)
     if (username.isEmpty())
         username = usernameInput->text().trimmed();
 
+    const QString savedUser = usernameInput->text().trimmed();
+    const QString savedPass = passwordInput->text();
+
     m_client->setParent(nullptr);
     auto *mainWindow = new MainWindow(m_client, userId, username);
+    mainWindow->setAttribute(Qt::WA_DeleteOnClose);
     m_client->setParent(mainWindow);
+
+    // Khi Server tắt rồi bật lại và TCPClient tự động reconnect sau 3s, tự động gửi lại login để khôi phục phiên chat
+    connect(m_client, &TCPClient::connected, mainWindow, [client = m_client, savedUser, savedPass]() {
+        client->login(savedUser, savedPass);
+    });
+
     mainWindow->show();
     close();
 }

@@ -16,6 +16,7 @@ QString jsonValToString(const QJsonValue& val)
 }
 }
 
+// Khởi tạo ChatServer: tạo QTcpServer, ConnectionManager và nối signal kết nối mới (Checkpoint 1.1)
 ChatServer::ChatServer(QObject* parent)
     : QObject(parent)
 {
@@ -24,6 +25,7 @@ ChatServer::ChatServer(QObject* parent)
 
     connectionManager = new ConnectionManager(this);
 
+    // Khi có client mới kết nối TCP -> chạy handleNewConnection()
     connect(server, &QTcpServer::newConnection,
         this, &ChatServer::handleNewConnection);
 }
@@ -33,6 +35,7 @@ ChatServer::~ChatServer()
     stopServer();
 }
 
+// Gắn các Manager nghiệp vụ (UserManager, ConversationManager, MessageManager) vào Server (Checkpoint 1.5)
 void ChatServer::setManagers(UserManager* userMgr,
                              ConversationManager* convMgr,
                              MessageManager* msgMgr)
@@ -42,26 +45,31 @@ void ChatServer::setManagers(UserManager* userMgr,
     messageManager = msgMgr;
 }
 
+// Đăng ký ánh xạ userId với socket vào ConnectionManager (Checkpoint 1.4)
 bool ChatServer::registerUser(
     const QString& userId, QTcpSocket* socket)
 {
     return connectionManager->addConnection(userId, socket);
 }
 
+// Gửi dữ liệu tới một userId cụ thể (Checkpoint 1.4)
 bool ChatServer::sendToUser(
     const QString& userId, const QByteArray& message)
 {
     return connectionManager->sendToUser(userId, message);
 }
 
+// Bắt đầu lắng nghe kết nối TCP trên host và port chỉ định (Checkpoint 1.1)
 bool ChatServer::startServer(const QHostAddress& host, int port)
 {
     if (server->isListening())
         return true;
 
+    // Kiểm tra dải port hợp lệ (1 -> 65535)
     if (port < 1 || port > 65535)
         return false;
 
+    // Nếu port đang bị chiếm hoặc bind thất bại thì trả về false kèm errorString()
     if (!server->listen(host, static_cast<quint16>(port)))
         return false;
 
@@ -76,6 +84,7 @@ QString ChatServer::errorString() const
 }
 
 
+// Dừng Server có kiểm soát và giải phóng toàn bộ kết nối client đang mở (Checkpoint 1.1 & 1.3)
 void ChatServer::stopServer()
 {
     if (!server->isListening() && clients.isEmpty())
@@ -114,16 +123,19 @@ int ChatServer::clientCount() const
     return clients.size();
 }
 
+// Chấp nhận nhiều client kết nối đồng thời thông qua event loop (Checkpoint 1.2 & 1.3)
 void ChatServer::handleNewConnection()
 {
     while (server->hasPendingConnections()) {
 
         QTcpSocket* socket = server->nextPendingConnection();
 
+        // Tạo ClientHandler riêng cho từng socket để đọc buffer độc lập, không chặn nhau
         ClientHandler* client = new ClientHandler(socket, this);
 
         clients.append(client);
 
+        // Khi ClientHandler đọc xong 1 dòng JSON hoàn chỉnh -> giải mã và đưa vào Request Router (Checkpoint 1.2 & 1.5)
         connect(client, &ClientHandler::messageReceived,
             this, [this](ClientHandler* handler,
                 const QByteArray& message) {
@@ -131,6 +143,7 @@ void ChatServer::handleNewConnection()
                     QJsonObject request;
                     QString error;
 
+                    // Kiểm tra JSON hợp lệ bằng Protocol::decode; nếu lỗi thì trả response báo lỗi nhưng Server không crash (Checkpoint 1.5)
                     if (!Protocol::decode(message, request, &error)) {
                         qWarning() << "Invalid JSON:" << error;
                         QJsonObject errRes;
@@ -149,9 +162,11 @@ void ChatServer::handleNewConnection()
                     emit clientRequestReceived(
                         handler->getSocket(), request);
 
+                    // Chuyển gói request hợp lệ vào bộ định tuyến trung tâm (Checkpoint 1.5)
                     routeRequest(handler->getSocket(), request);
             });
 
+        // Khi client ngắt kết nối -> xóa socket khỏi ConnectionManager và danh sách clients (Checkpoint 1.3)
         connect(client, &ClientHandler::clientDisconnected,
             this, [this](ClientHandler* handler) {
 
@@ -170,6 +185,7 @@ void ChatServer::handleNewConnection()
     }
 }
 
+// Mã hóa QJsonObject thành 1 dòng JSON (Compact + '\n') và ghi xuống socket (Checkpoint 1.2)
 void ChatServer::sendJsonToSocket(QTcpSocket* socket, const QJsonObject& obj)
 {
     if (!socket || socket->state() != QAbstractSocket::ConnectedState)
@@ -178,15 +194,18 @@ void ChatServer::sendJsonToSocket(QTcpSocket* socket, const QJsonObject& obj)
     socket->write(data);
 }
 
+// Bộ định tuyến Request Router: phân loại trường "type" và gọi các Manager xử lý, trả response kèm request_id (Checkpoint 1.5)
 void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
 {
     if (!userManager && !conversationManager && !messageManager)
         return;
 
+    // Đọc 3 trường chuẩn của gói Request: type, request_id, payload
     const QString type = request.value(QStringLiteral("type")).toString().trimmed();
     const int requestId = request.value(QStringLiteral("request_id")).toInt(0);
     const QJsonObject payload = request.value(QStringLiteral("payload")).toObject();
 
+    // Hàm tiện ích đóng gói gói tin Response trả về đúng request_id cho Client đã gọi
     auto sendResponse = [this, socket, requestId, type](bool ok,
                                                         const QJsonObject& resPayload,
                                                         const QString& errorMsg = QString()) {
@@ -200,7 +219,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         sendJsonToSocket(socket, res);
     };
 
-    // 1. REGISTER
+    // 1. ĐỊNH TUYẾN YÊU CẦU ĐĂNG KÝ TÀI KHOẢN (type == "register") -> Gọi UserManager::registerUser
     if (type == QStringLiteral("register")) {
         if (!userManager) {
             sendResponse(false, {}, QStringLiteral("UserManager chua san sang"));
@@ -220,7 +239,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         return;
     }
 
-    // 2. LOGIN
+    // 2. ĐỊNH TUYẾN YÊU CẦU ĐĂNG NHẬP (type == "login") -> Gọi UserManager::authenticate & lưu vào ConnectionManager (Checkpoint 1.4 & 1.5)
     if (type == QStringLiteral("login")) {
         if (!userManager) {
             sendResponse(false, {}, QStringLiteral("UserManager chua san sang"));
@@ -240,6 +259,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         if (conversationManager) {
             conversationManager->ensureDefaultConversationsForUser(userIdInt);
         }
+        // Đăng nhập thành công -> lưu cặp (userId, socket) vào ConnectionManager để định tuyến tin nhắn realtime (Checkpoint 1.4)
         connectionManager->addConnection(userIdStr, socket);
 
         QJsonObject resPayload;
@@ -252,7 +272,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         return;
     }
 
-    // 3. GET CONVERSATIONS
+    // 3. ĐỊNH TUYẾN LẤY DANH SÁCH HỘI THOẠI (type == "get_conversations") -> Gọi ConversationManager
     if (type == QStringLiteral("get_conversations")) {
         if (!conversationManager) {
             sendResponse(false, {}, QStringLiteral("ConversationManager chua san sang"));
@@ -285,7 +305,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         return;
     }
 
-    // Helper: tra cứu tên hiển thị của các thành viên trong hội thoại
+    // Helper: tra cứu tên hiển thị (display_name) của các thành viên trong hội thoại
     auto buildMemberNameMap = [this](int convIdInt) -> QHash<QString, QString> {
         QHash<QString, QString> map;
         if (!conversationManager || convIdInt <= 0)
@@ -303,7 +323,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         return map;
     };
 
-    // 4. GET HISTORY
+    // 4. ĐỊNH TUYẾN LẤY LỊCH SỬ TIN NHẮN (type == "get_history") -> Gọi MessageManager::get_history (Checkpoint 1.5)
     if (type == QStringLiteral("get_history")) {
         if (!messageManager) {
             sendResponse(false, {}, QStringLiteral("MessageManager chua san sang"));
@@ -351,7 +371,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         return;
     }
 
-    // 5. SEND MESSAGE (bao gồm cả Reply)
+    // 5. ĐỊNH TUYẾN GỬI TIN NHẮN & REPLY (type == "send_message") -> Lưu DB và đẩy Event realtime (Checkpoint 1.4 & 1.5)
     if (type == QStringLiteral("send_message")) {
         if (!messageManager) {
             sendResponse(false, {}, QStringLiteral("MessageManager chua san sang"));
@@ -372,6 +392,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         QString newMessageId;
         QString errorText;
         bool ok = false;
+        // Nếu có trường reply_to thì gọi nghiệp vụ reply_message, ngược lại gọi send_message thường
         if (!replyTo.isEmpty() && replyTo != QStringLiteral("-1") && replyTo != QStringLiteral("0")) {
             ok = messageManager->reply_message(convId, senderId, content, replyTo, &newMessageId, &errorText);
         } else {
@@ -396,9 +417,10 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
                 msgObj.insert(QStringLiteral("reply_preview"), orig.content);
         }
 
+        // Trả response xác nhận lưu thành công về cho người gửi
         sendResponse(true, msgObj);
 
-        // Phát event message_received tới các thành viên trong hội thoại
+        // Đẩy Event realtime "message_received" tới đúng các thành viên thuộc hội thoại này (Checkpoint 1.4)
         QJsonObject eventObj;
         eventObj.insert(QStringLiteral("type"), QStringLiteral("event"));
         eventObj.insert(QStringLiteral("event"), QStringLiteral("message_received"));
@@ -423,7 +445,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         return;
     }
 
-    // 6. FORWARD MESSAGE
+    // 6. ĐỊNH TUYẾN CHUYỂN TIẾP TIN NHẮN (type == "forward_message") -> Lưu vào hội thoại đích & đẩy Event (Checkpoint 1.4 & 1.5)
     if (type == QStringLiteral("forward_message")) {
         if (!messageManager) {
             sendResponse(false, {}, QStringLiteral("MessageManager chua san sang"));
@@ -457,6 +479,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
 
         sendResponse(true, msgObj);
 
+        // Đẩy Event realtime "message_received" tới các thành viên của hội thoại đích (targetConversationId)
         QJsonObject eventObj;
         eventObj.insert(QStringLiteral("type"), QStringLiteral("event"));
         eventObj.insert(QStringLiteral("event"), QStringLiteral("message_received"));
@@ -481,7 +504,7 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         return;
     }
 
-    // 7. SEARCH USERS
+    // 7. ĐỊNH TUYẾN TÌM KIẾM NGƯỜI DÙNG (type == "search_users") -> Gọi UserManager::findUsers
     if (type == QStringLiteral("search_users")) {
         if (!userManager) {
             sendResponse(false, {}, QStringLiteral("UserManager chua san sang"));
@@ -506,5 +529,6 @@ void ChatServer::routeRequest(QTcpSocket* socket, const QJsonObject& request)
         return;
     }
 
+    // Trường hợp request_type lạ không nằm trong giao thức -> trả về lỗi rõ ràng, Server không crash (Checkpoint 1.5)
     sendResponse(false, {}, QStringLiteral("Unknown request type: ") + type);
 }

@@ -24,7 +24,7 @@ int main(int argc, char* argv[])
     QTextStream input(stdin);
     QTextStream output(stdout);
 
-    // Khởi tạo Database theo code của NV2
+    // 1. Khởi tạo kết nối Database và các bảng dữ liệu (Checkpoint 1.5)
     Database database;
     QString dbPassword = qEnvironmentVariable("CHAT_DB_PASSWORD");
     if (dbPassword.isEmpty())
@@ -36,14 +36,17 @@ int main(int argc, char* argv[])
         qWarning() << "Ket noi MySQL that bai:" << database.lastError();
     }
 
+    // 2. Khởi tạo các Manager nghiệp vụ và gắn vào ChatServer (Checkpoint 1.5)
     UserManager users(database);
     ConversationManager conversations(database);
     MessageManager messages(database.sqlDatabase());
 
-    QHostAddress host;
-    int port = 0;
+    // 3. Cấu hình địa chỉ Host và Port lắng nghe cho TCP Server (mặc định 127.0.0.1:5555) (Checkpoint 1.1)
+    QHostAddress host(QStringLiteral("127.0.0.1"));
+    int port = 5555;
+    const bool autoStart = QCoreApplication::arguments().contains(QStringLiteral("--auto"));
 
-    while (true) {
+    while (!autoStart) {
         QString hostInput;
         QString portInput;
 

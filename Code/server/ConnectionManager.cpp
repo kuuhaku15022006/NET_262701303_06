@@ -6,6 +6,7 @@ ConnectionManager::ConnectionManager(QObject* parent)
 {
 }
 
+// Gắn userId với socket tương ứng khi người dùng đăng nhập thành công (Checkpoint 1.4)
 bool ConnectionManager::addConnection(
     const QString& userId, QTcpSocket* socket)
 {
@@ -15,6 +16,7 @@ bool ConnectionManager::addConnection(
     if (socket->state() != QAbstractSocket::ConnectedState)
         return false;
 
+    // Nếu socket này trước đó từng gắn với phiên cũ thì dọn trước khi cập nhật
     removeSocket(socket);
 
     connections.insert(userId, socket);
@@ -22,12 +24,14 @@ bool ConnectionManager::addConnection(
     return true;
 }
 
+// Xóa user khỏi danh sách online theo userId (Checkpoint 1.4)
 void ConnectionManager::removeConnection(
     const QString& userId)
 {
     connections.remove(userId);
 }
 
+// Dọn dẹp socket khỏi bảng băm khi client bị ngắt kết nối đột ngột (Checkpoint 1.3 & 1.4)
 void ConnectionManager::removeSocket(QTcpSocket* socket)
 {
     for (auto it = connections.begin();
@@ -43,11 +47,13 @@ void ConnectionManager::removeSocket(QTcpSocket* socket)
 }
 
 
+// Định tuyến gửi gói tin JSON (kèm ký tự '\n') tới đúng userId, không broadcast nhầm (Checkpoint 1.4)
 bool ConnectionManager::sendToUser(
     const QString& userId, const QByteArray& message)
 {
     QTcpSocket* socket = connections.value(userId, nullptr);
 
+    // Nếu user không online hoặc socket đã đóng thì bỏ qua
     if (socket == nullptr)
         return false;
 
@@ -57,6 +63,7 @@ bool ConnectionManager::sendToUser(
     if (message.isEmpty())
         return false;
 
+    // Thêm ký tự xuống dòng '\n' theo đúng chuẩn Newline-delimited JSON Protocol
     QByteArray data = message + '\n';
 
     qint64 bytesWritten = socket->write(data);
@@ -71,6 +78,7 @@ QTcpSocket* ConnectionManager::getSocket(
     return connections.value(userId, nullptr);
 }
 
+// Tìm userId tương ứng với socket đang gửi yêu cầu lên Server (Checkpoint 1.4 & 1.5)
 QString ConnectionManager::getUserId(QTcpSocket* socket) const
 {
     for (auto it = connections.constBegin(); it != connections.constEnd(); ++it) {

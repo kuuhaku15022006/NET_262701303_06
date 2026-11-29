@@ -75,24 +75,13 @@ void RegisterWindow::registerUser()
     const QString disp = displayNameInput->text().trimmed();
 
     if (!m_client->isConnected()) {
-        const QString appDir = QCoreApplication::applicationDirPath();
-        for (const QString &p : {appDir + QStringLiteral("/ChatServer.exe"),
-                                 appDir + QStringLiteral("/../ChatServer.exe")}) {
-            if (QFileInfo::exists(p)) {
-                QProcess::startDetached(p, {});
-                break;
-            }
-        }
-
-        QTimer::singleShot(250, this, [this, user, pass, disp]() {
-            QObject *ctx = new QObject(this);
-            connect(m_client, &TCPClient::connected, ctx, [this, ctx, user, pass, disp]() {
-                ctx->deleteLater();
-                if (m_waitingRegister)
-                    m_client->registerUser(user, pass, disp);
-            });
-            m_client->connectToServer(QStringLiteral("127.0.0.1"), 5555);
+        QObject *ctx = new QObject(this);
+        connect(m_client, &TCPClient::connected, ctx, [this, ctx, user, pass, disp]() {
+            ctx->deleteLater();
+            if (m_waitingRegister)
+                m_client->registerUser(user, pass, disp);
         });
+        m_client->connectToServer(QStringLiteral("127.0.0.1"), 5555);
         return;
     }
 
